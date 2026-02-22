@@ -1,0 +1,212 @@
+
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder. \
+    appName("pyspark-1"). \
+    getOrCreate()
+
+--------------------------------------------------------------------------------------------------------------------
+
+df = spark.read.csv("/Volumes/workspace/default/nyc/nyc-jobs.csv", header=True, inferSchema=True)
+df.printSchema()
+
+--------------------------------------------------------------------------------------------------------------------
+
+df=df.dropDuplicates(["Job ID"]) 
+
+--------------------------------------------------------------------------------------------------------------------
+
+df=df.fillna({'Salary Range From':0.0, 'Salary Range To':0.0,'Agency':'Unknown'})
+df.display()
+
+--------------------------------------------------------------------------------------------------------------------
+
+for c in df.columns:
+    df = df.withColumnRenamed(c, c.strip().replace(" ", "_").lower())
+df.display()
+
+--------------------------------------------------------------------------------------------------------------------
+
+from pyspark.sql.functions import try_to_date
+df=df.withColumn("posting_date",try_to_date(df['posting_date'], "MM/dd/yyyy"))
+df=df.withColumn("post_until",try_to_date(df['post_until'], "MM/dd/yyyy"))
+
+---------------------------------------------------------------------------------------------------------------------
+
+df = df.filter(df.salary_range_to > df.salary_range_from)
+df.display() 
+
+----------------------------------------------------------------------------------------------------------------------
+
+from pyspark.sql import DataFrame
+
+def get_salary_frequency(df: DataFrame) -> list:
+    row_list = df.select('salary_frequency').distinct().collect()
+    return [row['salary_frequency'] for row in row_list]
+result= get_salary_frequency(df)
+print(result)
+
+--------------------------------------------------------------------------------------------------------------------------
+
+from pyspark.sql.functions import count
+job_count = df.groupBy("job_category").agg(count("*").alias("Total_of_jobpostings"))
+display(job_count)
+
+--------------------------------------------------------------------------------------------------------------------------
+
+from pyspark.sql.functions import min, max
+salary_dist = df.groupBy("job_category").agg(min('salary_range_from').alias("Min Salary"), max("salary_range_to").alias("Max Salary"))
+display(salary_dist)
+
+-----------------------------------------------------------------------------------------------------------------------------
+
+from pyspark.sql.functions import col
+
+df = df.withColumn(
+    "avg_salary",
+    (col("salary_range_from") + col("salary_range_to")) / 2
+)
+-----------------------------------------------------------------------------------------------------------------------------
+
+from pyspark.sql.functions import when, lower
+
+df = df.withColumn(
+    "degree_level",
+    when(lower(col("minimum_qual_requirements")).contains("phd"), "PhD")
+    .when(lower(col("minimum_qual_requirements")).contains("master"), "Master")
+    .when(lower(col("minimum_qual_requirements")).contains("bachelor"), "Bachelor")
+    .when(lower(col("minimum_qual_requirements")).contains("high school"), "High School")
+    .otherwise("Not Specified")
+)
+-------------------------------------------------------------------------------------------------------------------------------
+
+from pyspark.sql.functions import avg, count
+
+degree_salary = df.groupBy("degree_level").agg(
+    count("*").alias("total_jobs"),
+    avg("avg_salary").alias("average_salary")
+)
+
+degree_salary.orderBy("average_salary", ascending=False).show()
+
+-----------------------------------------------------------------------------------------------------------------------------
+
+from pyspark.sql.functions import col
+
+degree_map = {
+    "High School": 1,
+    "Bachelor": 2,
+    "Master": 3,
+    "PhD": 4
+}
+
+mapping_expr = when(col("degree_level") == "High School", 1) \
+    .when(col("degree_level") == "Bachelor", 2) \
+    .when(col("degree_level") == "Master", 3) \
+    .when(col("degree_level") == "PhD", 4) \
+    .otherwise(0)
+
+df = df.withColumn("degree_numeric", mapping_expr)
+
+df.stat.corr("degree_numeric", "avg_salary")
+
+-----------------------------------------------------------------------------------------------------------------------------------
+
+from pyspark.sql.functions import col, rank
+from pyspark.sql.window import Window
+window_spec = Window.partitionBy("agency").orderBy(col("salary_range_to").desc())
+df_high = df.withColumn("rank", rank().over(window_spec))
+df_high_salary = df_high.filter(col("Rank")==1).select("agency","job_category","salary_range_to")
+display(df_high_salary)
+
+-------------------------------------------------------------------------------------------------------------------------------
+
+from pyspark.sql.functions import col, try_to_date
+
+df = df.withColumn(
+    "posting_date",
+    try_to_date(col("posting_date"), "MM/dd/yyyy")   # adjust format if needed
+)
+--------------------------------------------------------------------------------------------------------------------------------
+
+from pyspark.sql.functions import current_date, add_months
+
+df_last_2_years = df.filter(
+    col("posting_date") >= add_months(current_date(), -24)
+)
+
+------------------------------------------------------------------------------------------------------------------------------
+
+df_last_2_years = df_last_2_years.withColumn(
+    "avg_salary",
+    (col("salary_range_from") + col("salary_range_to")) / 2
+)
+
+-----------------------------------------------------------------------------------------------------------------------------------
+
+from pyspark.sql.functions import avg, count, col
+
+avg_salary_per_agency = df_last_2_years.groupBy("agency").agg(
+    count("*").alias("total_postings"),
+    avg(col("avg_salary").cast("double")).alias("average_salary_last_2_years")
+)
+
+avg_salary_per_agency.orderBy("average_salary_last_2_years", ascending=False).show()
+
+-----------------------------------------------------------------------------------------------------------------------------------------
+
+def skill_salary(df):
+
+    skills = ["Python", "SQL", "AWS", "Azure", "Spark"]
+
+    for s in skills:
+        df = df.withColumn(
+            s,
+            when(col("job_description").rlike(s), 1).otherwise(0)
+        )
+
+    result = []
+    for s in skills:
+        result.append(
+            df.filter(col(s) == 1)
+            .agg(avg("salary_range_to"))
+            .withColumn("skill", lit(s))
+        )
+
+    return reduce(lambda a,b: a.union(b), result)
+
+-------------------------------------------------------------------------------------------------------------------------------------------
+
+import matplotlib.pyplot as plt
+
+top = top_categories(df).toPandas()
+
+plt.bar(top["job_category"], top["count"])
+plt.xticks(rotation=90)
+plt.title("Top Job Categories")
+plt.show()
+
+----------------------------------------------------------------------------------------------------------------------------------------------
+
+df = df.withColumn(
+    "is_fulltime",
+    when(col("full-time/part-time indicator") == "F", 1).otherwise(0)
+)
+
+---------------------------------------------------------------------------------------------------------------------------------------------
+
+df = df.withColumn(
+    "is_fulltime",
+    when(col("full-time/part-time indicator") == "F", 1).otherwise(0)
+)
+
+---------------------------------------------------------------------------------------------------------------------------------------------
+
+df = df.withColumn(
+    "salary_bucket",
+    when(col("avg_salary") < 70000, "Low")
+    .when(col("avg_salary") < 120000, "Medium")
+    .otherwise("High")
+)
+
+df.display()
